@@ -55,7 +55,49 @@ let projectService = (function () {
         return api.post(url(id, 'layers', 'gpx'), { title: title, data: data });
     }
 
+    // ------------------------------------------------------------------ WMS / WFS services
+
+    // { title, version, format, layers: [{ name, title, crs: [...] }] }
+    function getServiceCapabilities(kind, address) {
+        return api.post('/api/services/capabilities', { kind: kind, url: address });
+    }
+
+    // [{ id, kind, title, url, layer, version, crs, format }]
+    function getServices(id) {
+        return api.get(url(id, 'services'));
+    }
+
+    function addService(id, service) {
+        return api.post(url(id, 'services'), service);
+    }
+
+    function removeService(pid, sid) {
+        return api.delete(url(pid, 'services', sid));
+    }
+
+    // WMS images go through the server, which adds the stored layer to BBOX, WIDTH and HEIGHT.
+    function serviceMapUrl(pid, sid) {
+        return url(pid, 'services', sid, 'map');
+    }
+
+    // WFS features in bbox (in the service's CRS) -> { format: 'json' | 'xml', text, limit }
+    function getServiceFeatures(pid, sid, bbox) {
+        return api.fetchRaw(url(pid, 'services', sid, 'features') + '?bbox=' + bbox.join(',')).then(function (response) {
+            return response.text().then(text => ({
+                format: response.headers.get('X-Ngis-Format'),
+                limit: Number(response.headers.get('X-Ngis-Limit')) || Infinity,
+                text: text
+            }));
+        });
+    }
+
     return {
+        getServiceCapabilities: getServiceCapabilities,
+        getServices: getServices,
+        addService: addService,
+        removeService: removeService,
+        serviceMapUrl: serviceMapUrl,
+        getServiceFeatures: getServiceFeatures,
         addCadFile: addCadFile,
         addGpxFile: addGpxFile,
         createProject: createProject,

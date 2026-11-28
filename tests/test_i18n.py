@@ -108,7 +108,7 @@ SERVER_MSGID = re.compile(r"""\b_\(\s*'((?:[^'\\]|\\.)*)'""")
 
 def server_strings():
     result = {}
-    for name in ('app.py', 'cad.py', 'gpx.py'):
+    for name in ('app.py', 'cad.py', 'gpx.py', 'ows.py'):
         source = read(os.path.join(ROOT, 'server', name))
         for msgid in SERVER_MSGID.findall(source):
             result.setdefault(msgid, []).append('server/' + name)
@@ -155,7 +155,7 @@ class CatalogTests(unittest.TestCase):
 
     def test_server_messages_go_through_the_translator(self):
         """Bulgarian text in a raise or a warning must be wrapped in _()."""
-        for name in ('app.py', 'cad.py', 'gpx.py'):
+        for name in ('app.py', 'cad.py', 'gpx.py', 'ows.py'):
             for number, line in enumerate(read(os.path.join(ROOT, 'server', name)).splitlines(), 1):
                 code = line.split('#')[0]
                 if re.search(r'raise |warnings\.append|ApiError\(', code) and CYRILLIC.search(code):

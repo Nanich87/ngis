@@ -19,12 +19,13 @@ from datetime import datetime, timedelta, timezone
 from http import HTTPStatus
 from http.cookies import SimpleCookie
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import unquote, urlparse
+from urllib.parse import parse_qsl, unquote, urlparse
 
 import cad
 import gpx
 import db
 import i18n
+import ows
 from i18n import _
 
 PUBLIC_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'public'))
@@ -88,6 +89,8 @@ def build_content_security_policy():
 
 
 CONTENT_SECURITY_POLICY = build_content_security_policy()
+
+SERVICE_FIELDS = 'id, kind, title, url, layer, version, crs, format, created_at'
 
 PROJECT_NAME_RE = re.compile(r'[a-zA-Z0-9-]{3,20}')
 PROJECT_YEAR_RE = re.compile(r'(19|20)[0-9]{2}')
@@ -195,12 +198,25 @@ def route(method, pattern):
     return decorator
 
 
+class RawResponse:
+    """A non-JSON response body (WMS images, WFS features)."""
+
+    def __init__(self, content_type, data, headers=None):
+        self.content_type = content_type
+        self.data = data
+        self.headers = headers or {}
+
+
 class Request:
     def __init__(self, handler, conn, params, body):
         self.handler = handler
         self.conn = conn
         self.params = params
         self.body = body
+        # Query string; for a repeated name the first value counts.
+        self.query = {}
+        for key, value in parse_qsl(urlparse(handler.path).query, keep_blank_values=True):
+            self.query.setdefault(key, value)
         self.new_cookie = None
         self._user = False
 
@@ -484,6 +500,8 @@ def get_project(req):
     result['layers'] = [dict(l) for l in req.conn.execute(
         'SELECT id, title, created_at, length(CAST(content AS BLOB)) AS size, ' + FEATURE_COUNT_SQL + ' AS feature_count '
         'FROM layers WHERE project_id = ? ORDER BY created_at, id', (project['id'],)).fetchall()]
+    result['services'] = [dict(s) for s in req.conn.execute(
+        'SELECT ' + SERVICE_FIELDS + ' FROM services WHERE project_id = ? ORDER BY created_at, id', (project['id'],)).fetchall()]
     return HTTPStatus.OK, result
 
 
@@ -593,6 +611,113 @@ def delete_layer(req):
     return HTTPStatus.OK, {'ok': True}
 
 
+# --------------------------------------------------------------------------- WMS / WFS services
+
+def service_kind(req):
+    kind = req.field('kind')
+    if kind not in ows.KINDS:
+        raise ApiError(HTTPStatus.BAD_REQUEST, _('Невалидна стойност: {name}', name='kind'))
+    return kind
+
+
+@route('POST', '/api/services/capabilities')
+def service_capabilities(req):
+    """Layers of a WMS / WFS service, to choose from when adding one to a project."""
+    req.require_write()
+    kind = service_kind(req)
+    try:
+        url = ows.check_url(req.field('url', max_length=MAX_URL))
+        result = ows.capabilities(kind, url)
+    except ows.OwsError as e:
+        raise ApiError(HTTPStatus.BAD_REQUEST, e.args[0], field='url')
+    return HTTPStatus.OK, dict(result, kind=kind, url=url)
+
+
+@route('GET', '/api/projects/:pid/services')
+def list_services(req):
+    req.require_read()
+    get_project_or_404(req, req.params['pid'])
+    rows = req.conn.execute('SELECT ' + SERVICE_FIELDS + ' FROM services WHERE project_id = ? ORDER BY created_at, id',
+                            (req.params['pid'],)).fetchall()
+    return HTTPStatus.OK, [dict(r) for r in rows]
+
+
+@route('POST', '/api/projects/:pid/services')
+def add_service(req):
+    """The layer is checked against the service's capabilities, which also give the version and format."""
+    req.require_write()
+    get_project_or_404(req, req.params['pid'])
+    kind = service_kind(req)
+    title = req.field('title', max_length=MAX_TITLE).strip()
+    layer = req.field('layer', max_length=MAX_TITLE)
+    crs = req.field('crs', max_length=20)
+    if not title:
+        raise ApiError(HTTPStatus.BAD_REQUEST, _('Липсва поле: {name}', name='title'))
+    try:
+        url = ows.check_url(req.field('url', max_length=MAX_URL))
+        info = ows.capabilities(kind, url)
+    except ows.OwsError as e:
+        raise ApiError(HTTPStatus.BAD_REQUEST, e.args[0], field='url')
+    found = next((l for l in info['layers'] if l['name'] == layer), None)
+    if found is None:
+        raise ApiError(HTTPStatus.BAD_REQUEST, _('Услугата няма слой „{name}“.', name=layer), field='layer')
+    if crs not in found['crs']:
+        raise ApiError(HTTPStatus.BAD_REQUEST, _('Слоят не се предлага в координатна система {crs}.', crs=crs), field='crs')
+    sid = db.new_id()
+    req.conn.execute('INSERT INTO services (id, project_id, kind, title, url, layer, version, crs, format) '
+                     'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                     (sid, req.params['pid'], kind, title, url, layer, info['version'], crs, info['format']))
+    row = req.conn.execute('SELECT ' + SERVICE_FIELDS + ' FROM services WHERE id = ?', (sid,)).fetchone()
+    return HTTPStatus.CREATED, dict(row)
+
+
+def get_service_or_404(req):
+    row = req.conn.execute('SELECT * FROM services WHERE id = ? AND project_id = ?',
+                           (req.params['sid'], req.params['pid'])).fetchone()
+    if row is None:
+        raise ApiError(HTTPStatus.NOT_FOUND, _('Услугата не е намерена.'))
+    return row
+
+
+@route('DELETE', '/api/projects/:pid/services/:sid')
+def delete_service(req):
+    req.require_write()
+    get_service_or_404(req)
+    req.conn.execute('DELETE FROM services WHERE id = ?', (req.params['sid'],))
+    return HTTPStatus.OK, {'ok': True}
+
+
+@route('GET', '/api/projects/:pid/services/:sid/map')
+def service_map(req):
+    """WMS image: BBOX, WIDTH and HEIGHT from the query, the rest from the stored service."""
+    req.require_read()
+    service = get_service_or_404(req)
+    if service['kind'] != 'wms':
+        raise ApiError(HTTPStatus.NOT_FOUND, _('Услугата не е намерена.'))
+    try:
+        content_type, data = ows.get_map(service, {k.upper(): v for k, v in req.query.items()})
+    except ows.OwsError as e:
+        raise ApiError(HTTPStatus.BAD_GATEWAY, e.args[0])
+    return HTTPStatus.OK, RawResponse(content_type, data, {'Cache-Control': 'private, max-age=300'})
+
+
+@route('GET', '/api/projects/:pid/services/:sid/features')
+def service_features(req):
+    """WFS features in an area, passed on as received (GeoJSON or GML) for the map to read.
+    Sent as an attachment with a neutral type, so the service's markup is never rendered here."""
+    req.require_read()
+    service = get_service_or_404(req)
+    if service['kind'] != 'wfs':
+        raise ApiError(HTTPStatus.NOT_FOUND, _('Услугата не е намерена.'))
+    try:
+        kind, data = ows.get_features(service, req.query)
+    except ows.OwsError as e:
+        raise ApiError(HTTPStatus.BAD_GATEWAY, e.args[0])
+    return HTTPStatus.OK, RawResponse('application/octet-stream', data, {
+        'X-Ngis-Format': kind, 'X-Ngis-Limit': str(ows.MAX_FEATURES),
+        'Content-Disposition': 'attachment', 'Cache-Control': 'no-store'})
+
+
 # --------------------------------------------------------------------------- HTTP handler
 
 class Handler(SimpleHTTPRequestHandler):
@@ -698,6 +823,8 @@ class Handler(SimpleHTTPRequestHandler):
                     req = Request(self, conn, match.groupdict(), body)
                     status, payload = fn(req)
                     conn.commit()
+                    if isinstance(payload, RawResponse):
+                        return self.send_raw(status, payload)
                     return self.send_json(status, payload, req.new_cookie)
             raise ApiError(HTTPStatus.NOT_FOUND, 'Not found')
         except ApiError as e:
@@ -745,6 +872,15 @@ class Handler(SimpleHTTPRequestHandler):
     def lang(self):
         """Language of the messages, from the Accept-Language header the frontend sends."""
         return i18n.from_header(self.headers.get('Accept-Language'))
+
+    def send_raw(self, status, response):
+        self.send_response(status)
+        self.send_header('Content-Type', response.content_type)
+        self.send_header('Content-Length', str(len(response.data)))
+        for name, value in response.headers.items():
+            self.send_header(name, value)
+        self.end_headers()
+        self.wfile.write(response.data)
 
     def send_json(self, status, payload, cookie=None, headers=None):
         data = json.dumps(payload, ensure_ascii=False).encode('utf-8')

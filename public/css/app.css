@@ -264,6 +264,12 @@ body.page-map .footer {
     font-variant-numeric: tabular-nums;
 }
 
+.layer-service-kind {
+    font-size: .625rem;
+    font-weight: 500;
+    margin-right: .375rem;
+}
+
 .legend-row {
     padding: .1875rem 0;
     font-size: .875rem;
@@ -363,8 +369,15 @@ body.page-map .footer {
     margin-bottom: .5rem;
 }
 
+.ol-popup-content {
+    /* WFS features can have many attributes. */
+    max-height: 18rem;
+    overflow-y: auto;
+}
+
 .ol-popup-props {
     width: 100%;
+    table-layout: fixed;
 }
 
 .ol-popup-props th {
@@ -372,7 +385,8 @@ body.page-map .footer {
     font-weight: normal;
     padding: .125rem .75rem .125rem 0;
     vertical-align: top;
-    white-space: nowrap;
+    width: 45%;
+    overflow-wrap: anywhere;
 }
 
 .ol-popup-props td {

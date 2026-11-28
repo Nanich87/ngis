@@ -36,5 +36,20 @@ CREATE TABLE IF NOT EXISTS layers (
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
+-- External WMS / WFS layers of a project, shown on the map through the server (server/ows.py)
+CREATE TABLE IF NOT EXISTS services (
+    id         TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    kind       TEXT NOT NULL CHECK (kind IN ('wms', 'wfs')),
+    title      TEXT NOT NULL,
+    url        TEXT NOT NULL,                     -- service address without OGC parameters
+    layer      TEXT NOT NULL,                     -- layer / feature type name
+    version    TEXT NOT NULL,                     -- from the capabilities
+    crs        TEXT NOT NULL,                     -- EPSG:nnnn or CRS:84 the layer is requested in
+    format     TEXT NOT NULL DEFAULT '',          -- WMS image format; WFS GeoJSON format, '' = GML
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_services_project ON services(project_id);
 CREATE INDEX IF NOT EXISTS idx_layers_project ON layers(project_id);
 CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);

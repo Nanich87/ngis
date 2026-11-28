@@ -3,6 +3,24 @@
 // Thin JSON client for the nGIS backend (replaces the Firebase SDK).
 let api = (function () {
 
+    // Error with the server's message from a failed response.
+    function responseError(response) {
+        return response.json().catch(() => ({})).then(function (body) {
+            let error = new Error(body.error || ('HTTP ' + response.status));
+            error.status = response.status;
+            error.field = body.field;   // request field the error is about, if any
+
+            throw error;
+        });
+    }
+
+    // Non-JSON responses (WMS images, WFS features); errors still come as JSON.
+    function fetchRaw(url) {
+        return fetch(url, { credentials: 'same-origin', headers: { 'Accept-Language': i18n.lang } }).then(function (response) {
+            return response.ok ? response : responseError(response);
+        });
+    }
+
     function request(method, url, data) {
         let options = {
             method: method,
@@ -17,19 +35,11 @@ let api = (function () {
         }
 
         return fetch(url, options).then(function (response) {
-            return response.json().catch(function () {
-                return {};
-            }).then(function (body) {
-                if (!response.ok) {
-                    let error = new Error(body.error || ('HTTP ' + response.status));
-                    error.status = response.status;
-                    error.field = body.field;   // request field the error is about, if any
+            if (!response.ok) {
+                return responseError(response);
+            }
 
-                    throw error;
-                }
-
-                return body;
-            });
+            return response.json().catch(() => ({}));
         });
     }
 
@@ -37,6 +47,7 @@ let api = (function () {
         get: url => request('GET', url),
         post: (url, data) => request('POST', url, data === undefined ? {} : data),
         patch: (url, data) => request('PATCH', url, data),
-        delete: url => request('DELETE', url)
+        delete: url => request('DELETE', url),
+        fetchRaw: fetchRaw
     };
 }());

@@ -9,6 +9,7 @@ var templates = function () {
     handlebars.registerHelper('t', (text, options) => i18n.t(text, options.hash));
     handlebars.registerHelper('date', value => pageHelper.formatDate(value));
     handlebars.registerHelper('slug', value => pageHelper.slug(value));
+    handlebars.registerHelper('upper', value => String(value).toUpperCase());
 
     function get(name) {
         var promise = new Promise(function (resolve, reject) {

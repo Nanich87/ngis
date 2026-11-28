@@ -335,7 +335,7 @@ let map = (function () {
     let olMap = null;
     let baseLayers = null;
     let overlay = null;
-    let dataLayers = {};      // id -> ol.layer.Vector
+    let dataLayers = {};      // id -> ol.layer.Vector, or ol.layer.Image for WMS
     let changeListeners = [];
 
     function init(options) {
@@ -540,6 +540,135 @@ let map = (function () {
         return layer;
     }
 
+    // ------------------------------------------------------------------ WMS / WFS services
+
+    // WFS 2.0 services name ETRS89 by URN in GML, with latitude first. ETRS89 and WGS84 differ by
+    // well under a metre, so it is treated as WGS84; only the axis order matters for reading.
+    // Registered by its full name: otherwise OpenLayers maps the URN to the proj4 "EPSG:4258",
+    // which has longitude first.
+    ['urn:ogc:def:crs:EPSG::4258', 'http://www.opengis.net/def/crs/EPSG/0/4258'].forEach(function (code) {
+        let projection = new ol.proj.Projection({ code: code, units: 'degrees', axisOrientation: 'neu', extent: [-180, -90, 180, 90], global: true });
+
+        ol.proj.addProjection(projection);
+        ol.proj.addEquivalentProjections([ol.proj.get('EPSG:4326'), projection]);
+        ol.proj.addCoordinateTransforms(projection, MAP_PROJECTION, c => ol.proj.fromLonLat(c), c => ol.proj.toLonLat(c));
+    });
+
+    const WEB_MERCATOR_CODES = ['EPSG:3857', 'EPSG:900913', 'EPSG:102100', 'EPSG:102113'];
+    const GEOGRAPHIC_CODES = ['EPSG:4326', 'CRS:84', 'EPSG:4258'];
+
+    // The coordinate system to request a service layer in, from those it offers: Web Mercator
+    // (no reprojection), then WGS84, then a projected system defined above; null if none fits.
+    // WMS images in ETRS89 are not used: OpenLayers would send their bounds in the wrong axis order.
+    function serviceCrs(kind, offered) {
+        let preferred = WEB_MERCATOR_CODES.concat(kind === 'wfs' ? GEOGRAPHIC_CODES : GEOGRAPHIC_CODES.slice(0, 2));
+        let found = preferred.find(code => offered.indexOf(code) !== -1);
+
+        return found || offered.find(code => PROJ4_DEFS[code] && ol.proj.get(code).getUnits() === 'm') || null;
+    }
+
+    // service: { id, kind, title, layer, version, crs, format }
+    // options.mapUrl: WMS image address; options.loadFeatures(bbox) -> Promise of { format, text, limit };
+    // options.onError(error), options.onLimit(count): called on failures and on truncated WFS results.
+    function addServiceLayer(id, service, options) {
+        if (dataLayers[id]) {
+            return dataLayers[id];
+        }
+
+        let layer = service.kind === 'wms' ? wmsLayer(service, options) : wfsLayer(service, options);
+
+        layer.set('title', service.title);
+        layer.on('change:visible', notifyChange);
+
+        dataLayers[id] = layer;
+        olMap.addLayer(layer);
+
+        notifyChange();
+
+        return layer;
+    }
+
+    function wmsLayer(service, options) {
+        return new ol.layer.Image({
+            source: new ol.source.ImageWMS({
+                url: options.mapUrl,
+                params: { LAYERS: service.layer, VERSION: service.version, FORMAT: service.format, STYLES: '' },
+                projection: GEOGRAPHIC_CODES.indexOf(service.crs) !== -1 ? service.crs : ol.proj.get(service.crs) ? service.crs : MAP_PROJECTION,
+                ratio: 1,
+                // Loaded with fetch to read the server's error message when the service fails.
+                imageLoadFunction: function (image, src) {
+                    let img = image.getImage();
+
+                    api.fetchRaw(src).then(response => response.blob()).then(function (blob) {
+                        let objectUrl = URL.createObjectURL(blob);
+
+                        img.addEventListener('load', () => URL.revokeObjectURL(objectUrl), { once: true });
+                        img.addEventListener('error', () => URL.revokeObjectURL(objectUrl), { once: true });
+                        img.src = objectUrl;
+                    }, function (error) {
+                        img.src = 'data:,';   // marks the image as failed
+                        options.onError(error);
+                    });
+                }
+            })
+        });
+    }
+
+    function wfsLayer(service, options) {
+        let geographic = GEOGRAPHIC_CODES.indexOf(service.crs) !== -1;
+        let dataProjection = geographic ? 'EPSG:4326' : service.crs;
+        let version = ['1.0.0', '1.1.0', '2.0.0'].indexOf(service.version) !== -1 ? service.version : undefined;
+        let source;
+
+        source = new ol.source.Vector({
+            strategy: ol.loadingstrategy.bbox,
+            loader: function (extent, resolution, projection, success, failure) {
+                let bbox = ol.proj.transformExtent(extent, projection, dataProjection);
+
+                if (geographic) {
+                    bbox = [Math.max(bbox[0], -180), Math.max(bbox[1], -90), Math.min(bbox[2], 180), Math.min(bbox[3], 90)];
+                }
+
+                options.loadFeatures(bbox).then(function (result) {
+                    let readOptions = { dataProjection: dataProjection, featureProjection: projection };
+                    let features, matched;
+
+                    // numberMatched (WFS 2.0) or totalFeatures (GeoServer): how many the area has. Services
+                    // may return fewer than asked for, so this tells whether the result is complete.
+                    if (result.format === 'json') {
+                        let doc = JSON.parse(result.text);
+
+                        matched = doc.numberMatched !== undefined ? doc.numberMatched : doc.totalFeatures;
+                        features = new ol.format.GeoJSON().readFeatures(doc, readOptions);
+                    } else {
+                        let match = /\bnumberMatched="(\d+)"/.exec(result.text.slice(0, 10000));
+
+                        matched = match ? Number(match[1]) : undefined;
+                        features = new ol.format.WFS({ version: version }).readFeatures(result.text, readOptions);
+                    }
+
+                    source.addFeatures(features);
+                    success(features);
+
+                    // Not all features of the area: load it again after the next move, which, zoomed in,
+                    // gets the ones left out.
+                    if (features.length >= result.limit || (typeof matched === 'number' && matched > features.length)) {
+                        source.removeLoadedExtent(extent);
+                        options.onLimit(features.length);
+                    }
+
+                    notifyChange();
+                }).catch(function (error) {
+                    source.removeLoadedExtent(extent);
+                    failure();
+                    options.onError(error);
+                });
+            }
+        });
+
+        return new ol.layer.Vector({ source: source, style: styleFunction });
+    }
+
     function setLayerVisible(id, visible) {
         if (dataLayers[id]) {
             dataLayers[id].setVisible(visible);
@@ -547,14 +676,14 @@ let map = (function () {
     }
 
     function getFeatureCount(id) {
-        return dataLayers[id] ? dataLayers[id].getSource().getFeatures().length : 0;
+        return dataLayers[id] instanceof ol.layer.Vector ? dataLayers[id].getSource().getFeatures().length : 0;
     }
 
     function zoomToLayers(ids) {
         let extent = ol.extent.createEmpty();
 
         ids.forEach(function (id) {
-            if (dataLayers[id] && dataLayers[id].getSource().getFeatures().length > 0) {
+            if (dataLayers[id] instanceof ol.layer.Vector && dataLayers[id].getSource().getFeatures().length > 0) {
                 ol.extent.extend(extent, dataLayers[id].getSource().getExtent());
             }
         });
@@ -593,7 +722,7 @@ let map = (function () {
         let counts = {};
 
         layers.forEach(function (layer) {
-            if (!layer.getVisible()) {
+            if (!layer.getVisible() || !(layer instanceof ol.layer.Vector)) {
                 return;
             }
 
@@ -787,6 +916,8 @@ let map = (function () {
         init: init,
         setBaseMap: setBaseMap,
         addLayer: addLayer,
+        addServiceLayer: addServiceLayer,
+        serviceCrs: serviceCrs,
         setLayerVisible: setLayerVisible,
         getFeatureCount: getFeatureCount,
         zoomToLayers: zoomToLayers,

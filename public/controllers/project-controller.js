@@ -347,6 +347,10 @@ let projectController = (function () {
                     viewProject(context, container, status);
                 });
 
+                initServices(project, function () {
+                    viewProject(context, container);
+                });
+
                 if (preservedStatus) {
                     $('#upload-status').append(preservedStatus);
                 }
@@ -476,6 +480,197 @@ let projectController = (function () {
 
             return projectService.removeProjectDataByFileId(project.id, layer.id).then(function () {
                 toastr.success(i18n.t('Файлът беше изтрит.'));
+
+                return true;
+            }, function (error) {
+                toastr.error(error.message);
+
+                return false;
+            });
+        });
+    }
+
+    // ------------------------------------------------------------------ WMS / WFS services
+
+    // onChange: called after a service is added or deleted, to re-render the page.
+    function initServices(project, onChange) {
+        let modalElement = document.getElementById('add-service-modal');
+        let capabilities = null;   // of the address and kind last loaded
+        let added = false;
+
+        $('.ux-btn-delete-service').on('click', function () {
+            let service = { id: $(this).attr('data-id'), title: $(this).attr('data-title') };
+
+            deleteService(project, service).then(function (deleted) {
+                if (deleted) {
+                    onChange();
+                }
+            });
+        });
+
+        if (!modalElement) {
+            return;
+        }
+
+        let modal = $(modalElement);
+
+        function kind() {
+            return $('input[name="service-kind"]:checked').val();
+        }
+
+        function reset() {
+            capabilities = null;
+            $('#service-layer-fields').addClass('hidden');
+            $('#service-layer').empty();
+            $('#ux-btn-save-service').prop('disabled', true);
+            ['#service-url', '#service-layer', '#service-title'].forEach(selector => fieldError(selector, null));
+        }
+
+        function selectedLayer() {
+            return capabilities ? capabilities.layers[Number($('#service-layer').val())] : null;
+        }
+
+        function showLayer() {
+            let layer = selectedLayer();
+            let crs = layer ? map.serviceCrs(capabilities.kind, layer.crs) : null;
+
+            $('#service-title').val(layer ? layer.title : '');
+            fieldError('#service-layer', layer && !crs ? i18n.t('Слоят не се предлага в координатна система, която картата поддържа ({list}).', { list: layer.crs.join(', ') || '–' }) : null);
+            $('#service-crs-info').text(crs ? i18n.t('Координатна система: {crs}', { crs: map.projectionLabel(crs) }) : '');
+            $('#ux-btn-save-service').prop('disabled', !crs);
+        }
+
+        function loadLayers() {
+            let address = $('#service-url').val().trim();
+
+            reset();
+
+            if (!/^https?:\/\/\S+$/i.test(address)) {
+                fieldError('#service-url', i18n.t('Въведете адрес, който започва с https://'));
+                $('#service-url').trigger('focus');
+
+                return;
+            }
+
+            let button = $('#ux-btn-load-layers').prop('disabled', true);
+            let requestedKind = kind();
+
+            projectService.getServiceCapabilities(requestedKind, address).then(function (result) {
+                if (requestedKind !== kind() || address !== $('#service-url').val().trim()) {
+                    return;   // changed while loading
+                }
+
+                capabilities = result;
+
+                let select = $('#service-layer');
+
+                result.layers.forEach(function (layer, index) {
+                    let text = layer.title === layer.name ? layer.name : layer.title + ' (' + layer.name + ')';
+
+                    select.append($('<option></option>').val(index).text(text));
+                });
+
+                $('#service-layer-fields').removeClass('hidden');
+                showLayer();
+                select.trigger('focus');
+            }, function (error) {
+                fieldError('#service-url', error.message);
+            }).then(function () {
+                button.prop('disabled', false);
+            });
+        }
+
+        function save() {
+            let layer = selectedLayer();
+            let title = $('#service-title').val().trim();
+            let crs = layer ? map.serviceCrs(capabilities.kind, layer.crs) : null;
+
+            if (!crs) {
+                return;
+            }
+
+            if (fieldError('#service-title', title ? null : i18n.t('Въведете име.'))) {
+                $('#service-title').trigger('focus');
+
+                return;
+            }
+
+            let button = $('#ux-btn-save-service').prop('disabled', true);
+
+            projectService.addService(project.id, {
+                kind: capabilities.kind, url: capabilities.url, layer: layer.name, crs: crs, title: title
+            }).then(function () {
+                toastr.success(i18n.t('Услугата беше добавена.'));
+                added = true;
+                bootstrap.Modal.getInstance(modalElement).hide();
+            }, function (error) {
+                let selector = { url: '#service-url', layer: '#service-layer', crs: '#service-layer', title: '#service-title' }[error.field];
+
+                if (selector) {
+                    fieldError(selector, error.message);
+                } else {
+                    toastr.error(error.message);
+                }
+
+                button.prop('disabled', false);
+            });
+        }
+
+        $('#ux-btn-add-service').on('click', function () {
+            bootstrap.Modal.getOrCreateInstance(modalElement).show();
+        });
+
+        modal.on('show.bs.modal', function () {
+            $('#service-url').val('');
+            reset();
+        });
+
+        modal.on('shown.bs.modal', function () {
+            $('#service-url').trigger('focus');
+        });
+
+        // The page is re-rendered only once the modal is closed, so its backdrop goes with it.
+        modal.on('hidden.bs.modal', function () {
+            if (added) {
+                onChange();
+            }
+        });
+
+        $('input[name="service-kind"]').on('change', reset);
+        $('#service-url').on('input', function () {
+            if (capabilities) {
+                reset();
+            }
+        });
+        $('#service-url').on('keydown', function (e) {
+            if (e.key === 'Enter') {
+                e.preventDefault();
+                loadLayers();
+            }
+        });
+        $('#ux-btn-load-layers').on('click', loadLayers);
+        $('#service-layer').on('change', showLayer);
+
+        $('#add-service-form').on('submit', function () {
+            save();
+
+            return false;
+        });
+    }
+
+    function deleteService(project, service) {
+        return pageHelper.confirm({
+            title: i18n.t('Изтриване на услуга'),
+            body: i18n.t('Услугата „{name}“ ще бъде премахната от обект „{project}“.', { name: service.title, project: project.name }),
+            confirmText: i18n.t('Изтриване'),
+            danger: true
+        }).then(function (confirmed) {
+            if (!confirmed) {
+                return false;
+            }
+
+            return projectService.removeService(project.id, service.id).then(function () {
+                toastr.success(i18n.t('Услугата беше премахната.'));
 
                 return true;
             }, function (error) {

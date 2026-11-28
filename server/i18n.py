@@ -91,6 +91,9 @@ EN = {
     'Невалиден Content-Length': 'Invalid Content-Length',
     'Файлът е твърде голям.': 'The file is too large.',
     'Невалиден JSON': 'Invalid JSON',
+    'Услугата няма слой „{name}“.': 'The service has no layer “{name}”.',
+    'Слоят не се предлага в координатна система {crs}.': 'The layer is not offered in coordinate system {crs}.',
+    'Услугата не е намерена.': 'Service not found.',
 
     # cad.py
     'МИК': 'MIK',
@@ -134,6 +137,28 @@ EN = {
     'Пропуснати са {count} точки с липсващи или невалидни координати.':
         '{count} points with missing or invalid coordinates were skipped.',
     'Файлът не съдържа точки, маршрути или трасета.': 'The file contains no waypoints, routes or tracks.',
+    # ows.py
+    'Невалиден адрес на услугата.': 'Invalid service address.',
+    'Адресът на услугата трябва да започва с https://': 'The service address must start with https://',
+    'Сървърът на услугата не е намерен.': 'The service host was not found.',
+    'Адресът на услугата е във вътрешна мрежа и не може да се използва.':
+        'The service address is in a private network and cannot be used.',
+    'Отговорът на услугата е твърде голям.': 'The service response is too large.',
+    'Сертификатът на услугата не е валиден.': 'The service certificate is not valid.',
+    'Услугата не отговори навреме.': 'The service did not respond in time.',
+    'Няма връзка с услугата.': 'Could not connect to the service.',
+    'Услугата върна грешка (HTTP {status}).': 'The service returned an error (HTTP {status}).',
+    'Услугата пренасочва твърде много пъти.': 'The service redirects too many times.',
+    'Отговорът на услугата съдържа XML декларации, които не се поддържат.':
+        'The service response contains XML declarations that are not supported.',
+    'Отговорът на услугата не е валиден XML.': 'The service response is not valid XML.',
+    'Услугата върна грешка: {detail}': 'The service returned an error: {detail}',
+    'Услугата върна грешка.': 'The service returned an error.',
+    'Отговорът не е описание на WMS услуга.': 'The response is not a WMS capabilities document.',
+    'Отговорът не е описание на WFS услуга.': 'The response is not a WFS capabilities document.',
+    'Услугата няма слоеве.': 'The service has no layers.',
+    'Услугата не върна изображение.': 'The service did not return an image.',
+    'Услугата не върна геообекти.': 'The service did not return features.',
 }
 
 CATALOGS = {'en': EN}

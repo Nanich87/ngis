@@ -202,7 +202,10 @@ let mapController = (function () {
             .append(document.createTextNode(i18n.t('Зареждане…')));
         item.find('.layer-list').removeClass('hidden').append(spinner);
 
-        projectService.getProjectData(projectId).then(function (layers) {
+        Promise.all([projectService.getProjectData(projectId), projectService.getServices(projectId)]).then(function (results) {
+            let layers = results[0];
+            let services = results[1];
+
             if (token !== renderToken) {
                 return;
             }
@@ -227,6 +230,8 @@ let mapController = (function () {
                 }
             });
 
+            services.forEach(service => addService(projectId, service, state));
+
             renderLayerList(projectId, item);
 
             // The user may have unchecked the project while it was loading.
@@ -246,9 +251,40 @@ let mapController = (function () {
         });
     }
 
-    // Layers in an unsupported CRS would stretch the extent to the wrong place.
+    // WMS / WFS layers are drawn through the server; each problem is reported once until the layer
+    // loads again, as the map keeps asking for new areas.
+    function addService(projectId, service, state) {
+        let entry = { id: 'service:' + service.id, title: service.title, service: service };
+        let reported = { error: false, limit: false };
+
+        map.addServiceLayer(entry.id, service, {
+            mapUrl: projectService.serviceMapUrl(projectId, service.id),
+            loadFeatures: bbox => projectService.getServiceFeatures(projectId, service.id, bbox).then(function (result) {
+                reported.error = false;
+
+                return result;
+            }),
+            onError: function (error) {
+                if (!reported.error) {
+                    reported.error = true;
+                    toastr.warning(i18n.t('Слоят „{name}“ не може да бъде зареден: {error}', { name: service.title, error: error.message }));
+                }
+            },
+            onLimit: function (count) {
+                if (!reported.limit) {
+                    reported.limit = true;
+                    toastr.info(i18n.t('Слоят „{name}“ има повече обекти в този изглед, показани са {count}. Приближете картата, за да видите останалите.', { name: service.title, count: count }));
+                }
+            }
+        });
+
+        state.layers.push(entry);
+    }
+
+    // Layers in an unsupported CRS would stretch the extent to the wrong place; services have no
+    // extent of their own.
     function zoomableLayerIds(state) {
-        return (state ? state.layers : []).filter(l => !l.unsupportedCrs).map(l => l.id);
+        return (state ? state.layers : []).filter(l => !l.unsupportedCrs && !l.service).map(l => l.id);
     }
 
     function renderLayerList(projectId, item) {
@@ -258,7 +294,7 @@ let mapController = (function () {
         item.find('.project-zoom').prop('disabled', state.layers.length === 0);
 
         if (state.layers.length === 0) {
-            list.append($('<li class="text-body-secondary small"></li>').text(i18n.t('Няма качени файлове.')));
+            list.append($('<li class="text-body-secondary small"></li>').text(i18n.t('Няма качени файлове и услуги.')));
 
             return;
         }
@@ -269,8 +305,11 @@ let mapController = (function () {
 
             let checkbox = $('<input class="form-check-input layer-toggle" type="checkbox" checked />').attr('id', domId);
             let label = $('<label class="form-check-label text-truncate"></label>').attr('for', domId).attr('title', layer.title).text(layer.title);
-            let meta = $('<span class="layer-count"></span>').text(count);
-            let zoom = $('<button type="button" class="btn btn-sm btn-link"><span class="fa">&#xf05b;</span></button>')
+            let meta = layer.service
+                ? $('<span class="badge text-bg-light border layer-service-kind"></span>').text(layer.service.kind.toUpperCase())
+                    .attr('title', i18n.t('Външна услуга {kind}', { kind: layer.service.kind.toUpperCase() }))
+                : $('<span class="layer-count"></span>').text(count);
+            let zoom = layer.service ? null : $('<button type="button" class="btn btn-sm btn-link"><span class="fa">&#xf05b;</span></button>')
                 .attr('title', i18n.t('Приближи до слоя')).attr('aria-label', i18n.t('Приближи до слоя'));
 
             checkbox.on('change', function () {
@@ -278,11 +317,13 @@ let mapController = (function () {
                 syncProjectCheckbox(item);
             });
 
-            zoom.on('click', function () {
-                if (!map.zoomToLayers([layer.id])) {
-                    toastr.info(i18n.t('Слоят няма обекти.'));
-                }
-            });
+            if (zoom) {
+                zoom.on('click', function () {
+                    if (!map.zoomToLayers([layer.id])) {
+                        toastr.info(i18n.t('Слоят няма обекти.'));
+                    }
+                });
+            }
 
             let row = $('<li class="layer-row"></li>').append(checkbox, label);
 
