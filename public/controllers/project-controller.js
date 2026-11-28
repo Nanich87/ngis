@@ -492,11 +492,14 @@ let projectController = (function () {
 
     // ------------------------------------------------------------------ WMS / WFS services
 
-    // onChange: called after a service is added or deleted, to re-render the page.
+    // onChange: called after a service is added, changed or deleted, to re-render the page.
+    // The modal adds a service (address -> layer -> name and style) or edits one (name and style).
     function initServices(project, onChange) {
         let modalElement = document.getElementById('add-service-modal');
-        let capabilities = null;   // of the address and kind last loaded
-        let added = false;
+        let capabilities = null;   // add: of the address and kind last loaded
+        let editing = null;        // edit: the service
+        let changed = false;
+        let attributeRequest = 0;
 
         $('.ux-btn-delete-service').on('click', function () {
             let service = { id: $(this).attr('data-id'), title: $(this).attr('data-title') };
@@ -515,11 +518,137 @@ let projectController = (function () {
         let modal = $(modalElement);
 
         function kind() {
-            return $('input[name="service-kind"]:checked').val();
+            return editing ? editing.kind : $('input[name="service-kind"]:checked').val();
         }
+
+        // ------------------------------------------------------------ style fields
+
+        function writeStyle(style) {
+            modal.find('[data-style]').each(function () {
+                let name = this.getAttribute('data-style');
+                let type = this.getAttribute('data-type');
+                let value = style[name];
+
+                if (type === 'bool') {
+                    this.checked = Boolean(value);
+                } else if (type === 'percent') {
+                    this.value = Math.round(value * 100);
+                } else if (name !== 'label') {
+                    this.value = value;
+                }
+            });
+
+            setLabelOptions([], style.label, false);
+            updateStyle();
+        }
+
+        function readStyle() {
+            let style = {};
+
+            modal.find('[data-style]').each(function () {
+                let name = this.getAttribute('data-style');
+                let type = this.getAttribute('data-type');
+
+                if (type === 'bool') {
+                    style[name] = this.checked;
+                } else if (type === 'percent') {
+                    style[name] = Number(this.value) / 100;
+                } else if (type === 'number') {
+                    let number = Number(this.value);
+                    let min = Number(this.min);
+                    let max = Number(this.max);
+
+                    style[name] = this.value === '' || isNaN(number) ? map.SERVICE_STYLE_DEFAULTS[name] : Math.min(max, Math.max(min, number));
+                } else {
+                    style[name] = this.value;
+                }
+            });
+
+            // WMS layers have only an opacity.
+            return kind() === 'wfs' ? style : { opacity: style.opacity };
+        }
+
+        function updateStyle() {
+            let style = Object.assign({}, map.SERVICE_STYLE_DEFAULTS, readStyle());
+            let wfs = kind() === 'wfs';
+
+            $('#service-wfs-style').toggleClass('hidden', !wfs);
+            $('#service-label-style').toggleClass('disabled-section', !style.label);
+            $('#service-label-style input, #style-label-min-zoom').prop('disabled', !style.label);
+            modal.find('[data-style="labelHaloColor"]').prop('disabled', !style.label || !style.labelHalo);
+            modal.find('[data-output]').each(function () {
+                this.textContent = Math.round(style[this.getAttribute('data-output')] * 100) + '%';
+            });
+
+            if (!wfs) {
+                style = Object.assign({}, style, { strokeColor: '#0d6efd', fillColor: '#0d6efd', fillOpacity: 0.3, label: '' });
+            }
+
+            $('#service-style-preview').html(map.servicePreviewSvg(style, '123'));
+        }
+
+        // Label: none, or one of the layer's attributes (loading: their list is on its way).
+        function setLabelOptions(attributes, selected, loading) {
+            let select = $('#style-label').empty();
+
+            select.append($('<option value=""></option>').text(i18n.t('Без надписи')));
+
+            if (selected && attributes.indexOf(selected) === -1) {
+                attributes = [selected].concat(attributes);
+            }
+
+            attributes.forEach(name => select.append($('<option></option>').val(name).text(name)));
+
+            if (loading) {
+                select.append($('<option disabled></option>').text(i18n.t('Зареждане…')));
+            }
+
+            select.val(selected || '');
+        }
+
+        // Attributes that usually hold a feature's name or number, in order of preference.
+        const LABEL_ATTRIBUTES = ['label', 'name', 'title', 'number', 'text'];
+
+        function suggestedLabel(attributes) {
+            for (let i = 0; i < LABEL_ATTRIBUTES.length; i++) {
+                let found = attributes.find(a => a.toLowerCase() === LABEL_ATTRIBUTES[i]);
+
+                if (found) {
+                    return found;
+                }
+            }
+
+            return '';
+        }
+
+        // suggest: when adding, pre-select a label attribute such as "label" (the parcel number in
+        // the cadastre's WFS) or "name".
+        function loadAttributes(address, layer, version, suggest) {
+            let request = ++attributeRequest;
+            let selected = $('#style-label').val();
+
+            setLabelOptions([], selected, true);
+
+            projectService.getServiceAttributes(address, layer, version).then(function (result) {
+                if (request === attributeRequest) {
+                    let current = $('#style-label').val() || selected || (suggest ? suggestedLabel(result.attributes) : '');
+
+                    setLabelOptions(result.attributes, current, false);
+                    updateStyle();
+                }
+            }, function () {
+                // Without the list only the current label can be kept.
+                if (request === attributeRequest) {
+                    setLabelOptions([], $('#style-label').val() || selected, false);
+                }
+            });
+        }
+
+        // ------------------------------------------------------------ adding
 
         function reset() {
             capabilities = null;
+            attributeRequest++;
             $('#service-layer-fields').addClass('hidden');
             $('#service-layer').empty();
             $('#ux-btn-save-service').prop('disabled', true);
@@ -538,6 +667,14 @@ let projectController = (function () {
             fieldError('#service-layer', layer && !crs ? i18n.t('Слоят не се предлага в координатна система, която картата поддържа ({list}).', { list: layer.crs.join(', ') || '–' }) : null);
             $('#service-crs-info').text(crs ? i18n.t('Координатна система: {crs}', { crs: map.projectionLabel(crs) }) : '');
             $('#ux-btn-save-service').prop('disabled', !crs);
+
+            setLabelOptions([], '', false);
+
+            if (crs && capabilities.kind === 'wfs') {
+                loadAttributes(capabilities.url, layer.name, capabilities.version, true);
+            }
+
+            updateStyle();
         }
 
         function loadLayers() {
@@ -580,14 +717,20 @@ let projectController = (function () {
             });
         }
 
-        function save() {
-            let layer = selectedLayer();
-            let title = $('#service-title').val().trim();
-            let crs = layer ? map.serviceCrs(capabilities.kind, layer.crs) : null;
+        // ------------------------------------------------------------ saving
 
-            if (!crs) {
-                return;
+        function fieldErrorFromServer(error) {
+            let selector = { url: '#service-url', layer: '#service-layer', crs: '#service-layer', title: '#service-title' }[error.field];
+
+            if (selector) {
+                fieldError(selector, error.message);
+            } else {
+                toastr.error(error.message);
             }
+        }
+
+        function save() {
+            let title = $('#service-title').val().trim();
 
             if (fieldError('#service-title', title ? null : i18n.t('Въведете име.'))) {
                 $('#service-title').trigger('focus');
@@ -595,48 +738,88 @@ let projectController = (function () {
                 return;
             }
 
-            let button = $('#ux-btn-save-service').prop('disabled', true);
+            let request;
 
-            projectService.addService(project.id, {
-                kind: capabilities.kind, url: capabilities.url, layer: layer.name, crs: crs, title: title
-            }).then(function () {
-                toastr.success(i18n.t('Услугата беше добавена.'));
-                added = true;
-                bootstrap.Modal.getInstance(modalElement).hide();
-            }, function (error) {
-                let selector = { url: '#service-url', layer: '#service-layer', crs: '#service-layer', title: '#service-title' }[error.field];
+            if (editing) {
+                request = projectService.updateService(project.id, editing.id, { title: title, style: readStyle() });
+            } else {
+                let layer = selectedLayer();
+                let crs = layer ? map.serviceCrs(capabilities.kind, layer.crs) : null;
 
-                if (selector) {
-                    fieldError(selector, error.message);
-                } else {
-                    toastr.error(error.message);
+                if (!crs) {
+                    return;
                 }
 
+                request = projectService.addService(project.id, {
+                    kind: capabilities.kind, url: capabilities.url, layer: layer.name, crs: crs, title: title, style: readStyle()
+                });
+            }
+
+            let button = $('#ux-btn-save-service').prop('disabled', true);
+
+            request.then(function () {
+                toastr.success(editing ? i18n.t('Настройките бяха записани.') : i18n.t('Услугата беше добавена.'));
+                changed = true;
+                bootstrap.Modal.getInstance(modalElement).hide();
+            }, function (error) {
+                fieldErrorFromServer(error);
                 button.prop('disabled', false);
             });
         }
 
-        $('#ux-btn-add-service').on('click', function () {
-            bootstrap.Modal.getOrCreateInstance(modalElement).show();
-        });
+        // ------------------------------------------------------------ opening
 
-        modal.on('show.bs.modal', function () {
-            $('#service-url').val('');
+        function open(service) {
+            editing = service || null;
+            changed = false;
+
             reset();
+            $('#service-url').val('');
+            writeStyle(Object.assign({}, map.SERVICE_STYLE_DEFAULTS, service ? service.style : {}));
+
+            $('#service-source-fields, #service-layer-select').toggleClass('hidden', Boolean(service));
+            $('#service-info').toggleClass('hidden', !service)
+                .text(service ? service.kind.toUpperCase() + ' · ' + service.layer + ' · ' + service.crs + ' · ' + service.url : '');
+            $('#add-service-title').text(service ? i18n.t('Настройки на услугата') : i18n.t('Добавяне на WMS / WFS услуга'));
+            $('#ux-btn-save-service').text(service ? i18n.t('Запис') : i18n.t('Добавяне'));
+
+            if (service) {
+                $('#service-layer-fields').removeClass('hidden');
+                $('#service-title').val(service.title);
+                $('#ux-btn-save-service').prop('disabled', false);
+
+                if (service.kind === 'wfs') {
+                    loadAttributes(service.url, service.layer, service.version, false);
+                }
+            }
+
+            updateStyle();
+            bootstrap.Modal.getOrCreateInstance(modalElement).show();
+        }
+
+        $('#ux-btn-add-service').on('click', () => open(null));
+
+        $('.ux-btn-edit-service').on('click', function () {
+            let id = $(this).attr('data-id');
+
+            open(project.services.find(s => s.id === id));
         });
 
         modal.on('shown.bs.modal', function () {
-            $('#service-url').trigger('focus');
+            $(editing ? '#service-title' : '#service-url').trigger('focus');
         });
 
         // The page is re-rendered only once the modal is closed, so its backdrop goes with it.
         modal.on('hidden.bs.modal', function () {
-            if (added) {
+            if (changed) {
                 onChange();
             }
         });
 
-        $('input[name="service-kind"]').on('change', reset);
+        $('input[name="service-kind"]').on('change', function () {
+            reset();
+            updateStyle();
+        });
         $('#service-url').on('input', function () {
             if (capabilities) {
                 reset();
@@ -650,6 +833,7 @@ let projectController = (function () {
         });
         $('#ux-btn-load-layers').on('click', loadLayers);
         $('#service-layer').on('change', showLayer);
+        modal.find('[data-style]').on('input change', updateStyle);
 
         $('#add-service-form').on('submit', function () {
             save();

@@ -22,10 +22,21 @@ def connect(path=None):
     return conn
 
 
+# Columns added after their table was first released: CREATE TABLE IF NOT EXISTS does not add them
+# to an existing database. (table, column, definition)
+MIGRATIONS = [
+    ('services', 'style', "TEXT NOT NULL DEFAULT '{}'"),
+]
+
+
 def init_db(path=None):
     conn = connect(path)
     with open(SCHEMA_PATH, encoding='utf-8') as f:
         conn.executescript(f.read())
+    for table, column, definition in MIGRATIONS:
+        columns = [row['name'] for row in conn.execute('PRAGMA table_info({})'.format(table))]
+        if column not in columns:
+            conn.execute('ALTER TABLE {} ADD COLUMN {} {}'.format(table, column, definition))
     conn.commit()
     return conn
 

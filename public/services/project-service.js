@@ -71,6 +71,16 @@ let projectService = (function () {
         return api.post(url(id, 'services'), service);
     }
 
+    // Name and style.
+    function updateService(pid, sid, changes) {
+        return api.patch(url(pid, 'services', sid), changes);
+    }
+
+    // { attributes: [name, ...] } of a WFS layer, for its labels.
+    function getServiceAttributes(address, layer, version) {
+        return api.post('/api/services/attributes', { url: address, layer: layer, version: version });
+    }
+
     function removeService(pid, sid) {
         return api.delete(url(pid, 'services', sid));
     }
@@ -95,6 +105,8 @@ let projectService = (function () {
         getServiceCapabilities: getServiceCapabilities,
         getServices: getServices,
         addService: addService,
+        updateService: updateService,
+        getServiceAttributes: getServiceAttributes,
         removeService: removeService,
         serviceMapUrl: serviceMapUrl,
         getServiceFeatures: getServiceFeatures,

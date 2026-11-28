@@ -71,6 +71,7 @@
             </div>
             {{#if ../canWrite}}
             <div class="file-actions">
+                <button type="button" class="btn btn-sm btn-neutral ux-btn-edit-service" data-id="{{ id }}" aria-label="{{t "Настройки на {name}" name=title}}"><span class="fa">&#xf013;</span> {{t "Настройки"}}</button>
                 <button type="button" class="btn btn-sm btn-outline-danger ux-btn-delete-service" data-id="{{ id }}" data-title="{{ title }}" aria-label="{{t "Изтриване на {name}" name=title}}"><span class="fa">&#xf1f8;</span></button>
             </div>
             {{/if}}
@@ -104,39 +105,123 @@
 
 {{#if canWrite}}
 <div class="modal fade" id="add-service-modal" tabindex="-1" aria-labelledby="add-service-title" aria-hidden="true">
-    <div class="modal-dialog modal-dialog-centered modal-lg">
+    <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable modal-lg">
         <form class="modal-content" id="add-service-form" novalidate>
             <div class="modal-header">
                 <h2 class="modal-title fs-5" id="add-service-title">{{t "Добавяне на WMS / WFS услуга"}}</h2>
                 <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="{{t "Затваряне"}}"></button>
             </div>
             <div class="modal-body">
-                <div class="mb-3">
-                    <span class="form-label d-block">{{t "Вид"}}</span>
-                    <div class="btn-group" role="group" aria-label="{{t "Вид"}}">
-                        <input type="radio" class="btn-check" name="service-kind" id="service-kind-wms" value="wms" autocomplete="off" checked />
-                        <label class="btn btn-neutral" for="service-kind-wms" title="{{t "Изображения на картата"}}">WMS</label>
-                        <input type="radio" class="btn-check" name="service-kind" id="service-kind-wfs" value="wfs" autocomplete="off" />
-                        <label class="btn btn-neutral" for="service-kind-wfs" title="{{t "Геообекти с атрибути"}}">WFS</label>
+                <div id="service-source-fields">
+                    <div class="mb-3">
+                        <span class="form-label d-block">{{t "Вид"}}</span>
+                        <div class="btn-group" role="group" aria-label="{{t "Вид"}}">
+                            <input type="radio" class="btn-check" name="service-kind" id="service-kind-wms" value="wms" autocomplete="off" checked />
+                            <label class="btn btn-neutral" for="service-kind-wms" title="{{t "Изображения на картата"}}">WMS</label>
+                            <input type="radio" class="btn-check" name="service-kind" id="service-kind-wfs" value="wfs" autocomplete="off" />
+                            <label class="btn btn-neutral" for="service-kind-wfs" title="{{t "Геообекти с атрибути"}}">WFS</label>
+                        </div>
                     </div>
+                    <label for="service-url" class="form-label">{{t "Адрес на услугата"}}</label>
+                    <div class="input-group has-validation">
+                        <input class="form-control" id="service-url" type="url" maxlength="2048" autocomplete="off" placeholder="https://…" required aria-describedby="service-url-help" />
+                        <button type="button" class="btn btn-neutral" id="ux-btn-load-layers">{{t "Зареди слоевете"}}</button>
+                        <div class="invalid-feedback" id="service-url-error"></div>
+                    </div>
+                    <div class="form-text mb-3" id="service-url-help">{{t "Например {url}" url="https://inspire.cadastre.bg/arcgis/services/Cadastral_Parcel/MapServer/WMSServer"}}</div>
                 </div>
-                <label for="service-url" class="form-label">{{t "Адрес на услугата"}}</label>
-                <div class="input-group has-validation">
-                    <input class="form-control" id="service-url" type="url" maxlength="2048" autocomplete="off" placeholder="https://…" required aria-describedby="service-url-help" />
-                    <button type="button" class="btn btn-neutral" id="ux-btn-load-layers">{{t "Зареди слоевете"}}</button>
-                    <div class="invalid-feedback" id="service-url-error"></div>
-                </div>
-                <div class="form-text mb-3" id="service-url-help">{{t "Например {url}" url="https://inspire.cadastre.bg/arcgis/services/Cadastral_Parcel/MapServer/WMSServer"}}</div>
+
+                <p class="small text-body-secondary text-break hidden" id="service-info"></p>
 
                 <div id="service-layer-fields" class="hidden">
-                    <label for="service-layer" class="form-label">{{t "Слой"}}</label>
-                    <select class="form-select mb-1" id="service-layer" required></select>
-                    <div class="invalid-feedback" id="service-layer-error"></div>
-                    <div class="form-text mb-3" id="service-crs-info"></div>
+                    <div id="service-layer-select">
+                        <label for="service-layer" class="form-label">{{t "Слой"}}</label>
+                        <select class="form-select mb-1" id="service-layer" required></select>
+                        <div class="invalid-feedback" id="service-layer-error"></div>
+                        <div class="form-text mb-3" id="service-crs-info"></div>
+                    </div>
 
                     <label for="service-title" class="form-label">{{t "Име"}}</label>
                     <input class="form-control" id="service-title" type="text" maxlength="255" autocomplete="off" required />
                     <div class="invalid-feedback" id="service-title-error"></div>
+
+                    <h3 class="fs-6 mt-4 mb-2">{{t "Стил"}}</h3>
+                    <div class="service-style-preview mb-3" id="service-style-preview" aria-hidden="true"></div>
+
+                    <div id="service-wfs-style">
+                        <div class="row g-3 mb-3">
+                            <div class="col-sm-4">
+                                <span class="form-label d-block">{{t "Контур"}}</span>
+                                <div class="d-flex gap-2">
+                                    <input type="color" class="form-control form-control-color" data-style="strokeColor" title="{{t "Цвят на контура"}}" aria-label="{{t "Цвят на контура"}}" />
+                                    <input type="number" class="form-control" data-style="strokeWidth" data-type="number" min="0" max="10" step="0.5" title="{{t "Дебелина в пиксели"}}" aria-label="{{t "Дебелина на контура"}}" />
+                                </div>
+                                <select class="form-select mt-2" data-style="strokeDash" aria-label="{{t "Вид на линията"}}">
+                                    <option value="solid">{{t "Плътна линия"}}</option>
+                                    <option value="dash">{{t "Прекъсната линия"}}</option>
+                                    <option value="dot">{{t "Пунктир"}}</option>
+                                </select>
+                            </div>
+                            <div class="col-sm-4">
+                                <span class="form-label d-block">{{t "Запълване"}}</span>
+                                <div class="d-flex gap-2 align-items-center">
+                                    <input type="color" class="form-control form-control-color" data-style="fillColor" title="{{t "Цвят на запълването"}}" aria-label="{{t "Цвят на запълването"}}" />
+                                    <input type="range" class="form-range" data-style="fillOpacity" data-type="percent" min="0" max="100" step="5" aria-label="{{t "Плътност на запълването"}}" />
+                                    <output class="small text-body-secondary style-value" data-output="fillOpacity"></output>
+                                </div>
+                            </div>
+                            <div class="col-sm-4">
+                                <label class="form-label" for="style-point-radius">{{t "Размер на точките"}}</label>
+                                <input type="number" class="form-control" id="style-point-radius" data-style="pointRadius" data-type="number" min="1" max="20" step="1" />
+                            </div>
+                        </div>
+
+                        <div class="row g-3 mb-3">
+                            <div class="col-sm-6">
+                                <label class="form-label" for="style-label">{{t "Надпис"}}</label>
+                                <select class="form-select" id="style-label" data-style="label"></select>
+                                <div class="form-text">{{t "Атрибут, чиято стойност се изписва върху геообектите."}}</div>
+                            </div>
+                            <div class="col-sm-6">
+                                <label class="form-label" for="style-label-min-zoom">{{t "Надписи от мащаб (zoom)"}}</label>
+                                <input type="number" class="form-control" id="style-label-min-zoom" data-style="labelMinZoom" data-type="number" min="0" max="22" step="1" />
+                                <div class="form-text">{{t "При по-малко приближение надписите не се показват."}}</div>
+                            </div>
+                        </div>
+
+                        <div class="row g-3 mb-3 align-items-end" id="service-label-style">
+                            <div class="col-auto">
+                                <span class="form-label d-block">{{t "Текст"}}</span>
+                                <div class="d-flex gap-2">
+                                    <input type="color" class="form-control form-control-color" data-style="labelColor" title="{{t "Цвят на текста"}}" aria-label="{{t "Цвят на текста"}}" />
+                                    <input type="number" class="form-control style-size" data-style="labelSize" data-type="number" min="6" max="32" step="1" title="{{t "Размер на шрифта"}}" aria-label="{{t "Размер на шрифта"}}" />
+                                </div>
+                            </div>
+                            <div class="col-auto">
+                                <span class="form-label d-block">{{t "Ореол"}}</span>
+                                <div class="d-flex gap-2 align-items-center">
+                                    <input type="checkbox" class="form-check-input mt-0" data-style="labelHalo" data-type="bool" aria-label="{{t "Ореол около текста"}}" />
+                                    <input type="color" class="form-control form-control-color" data-style="labelHaloColor" title="{{t "Цвят на ореола"}}" aria-label="{{t "Цвят на ореола"}}" />
+                                </div>
+                            </div>
+                            <div class="col">
+                                <div class="form-check">
+                                    <input type="checkbox" class="form-check-input" id="style-label-bold" data-style="labelBold" data-type="bool" />
+                                    <label class="form-check-label" for="style-label-bold">{{t "Удебелен"}}</label>
+                                </div>
+                                <div class="form-check">
+                                    <input type="checkbox" class="form-check-input" id="style-declutter" data-style="declutter" data-type="bool" />
+                                    <label class="form-check-label" for="style-declutter">{{t "Без застъпващи се надписи"}}</label>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <label class="form-label" for="style-opacity">{{t "Плътност на слоя"}}</label>
+                    <div class="d-flex gap-2 align-items-center">
+                        <input type="range" class="form-range" id="style-opacity" data-style="opacity" data-type="percent" min="10" max="100" step="5" />
+                        <output class="small text-body-secondary style-value" data-output="opacity"></output>
+                    </div>
                 </div>
             </div>
             <div class="modal-footer">

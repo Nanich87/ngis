@@ -264,6 +264,26 @@ body.page-map .footer {
     font-variant-numeric: tabular-nums;
 }
 
+.service-style-preview {
+    background: repeating-conic-gradient(#3a3f44 0% 25%, #2c3034 0% 50%) 50% / 16px 16px;
+    border: 1px solid var(--ngis-border);
+    border-radius: var(--bs-border-radius);
+    padding: .25rem;
+}
+
+.style-value {
+    min-width: 2.75rem;
+    text-align: right;
+}
+
+.style-size {
+    width: 5rem;
+}
+
+.disabled-section {
+    opacity: .5;
+}
+
 .layer-service-kind {
     font-size: .625rem;
     font-weight: 500;

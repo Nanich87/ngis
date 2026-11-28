@@ -295,6 +295,90 @@ def capabilities(kind, url):
     return result
 
 
+# --------------------------------------------------------------------------- attributes
+
+WFS_VERSIONS = ('1.0.0', '1.1.0', '2.0.0')
+
+
+def attributes(url, layer, version):
+    """Names of a WFS layer's attributes (geometry left out), from DescribeFeatureType."""
+    url = check_url(url)
+    if version not in WFS_VERSIONS:
+        version = '2.0.0'
+    params = {'SERVICE': 'WFS', 'REQUEST': 'DescribeFeatureType', 'VERSION': version,
+              'TYPENAMES' if version >= '2' else 'TYPENAME': layer}
+    _content_type, body = fetch(url, params, MAX_CAPABILITIES)
+    root = _parse_xml(body)
+    if _local(root.tag) != 'schema':
+        raise OwsError(_('Услугата не върна описание на атрибутите.'))
+    names = []
+    for complex_type in _descendants(root, 'complexType'):
+        for element in _descendants(complex_type, 'element'):
+            name = element.get('name')
+            kind = (element.get('type') or '').split(':')[-1]
+            if name and not kind.endswith('PropertyType') and name not in names and len(names) < MAX_LAYERS:
+                names.append(name)
+    return names
+
+
+# --------------------------------------------------------------------------- styles
+
+COLOR = re.compile(r'#[0-9a-fA-F]{6}')
+DASHES = ('solid', 'dash', 'dot')
+
+# How WFS features and WMS images are drawn; the map turns these into OpenLayers styles.
+STYLE_FIELDS = {
+    'wfs': {
+        'strokeColor': ('color', '#ffcc00'),
+        'strokeWidth': ('number', 1.5, 0, 10),
+        'strokeDash': ('choice', 'solid', DASHES),
+        'fillColor': ('color', '#ffcc00'),
+        'fillOpacity': ('number', 0.15, 0, 1),
+        'pointRadius': ('number', 5, 1, 20),
+        'label': ('text', '', 255),            # attribute shown as a label; '' = no labels
+        'labelColor': ('color', '#ffffff'),
+        'labelSize': ('number', 12, 6, 32),
+        'labelBold': ('bool', False),
+        'labelHalo': ('bool', True),
+        'labelHaloColor': ('color', '#000000'),
+        'labelMinZoom': ('number', 16, 0, 22),  # labels from this zoom level on
+        'declutter': ('bool', True),             # hide labels that overlap
+        'opacity': ('number', 1, 0, 1),
+    },
+    'wms': {
+        'opacity': ('number', 1, 0, 1),
+    },
+}
+
+
+def normalize_style(kind, value):
+    """A complete style for the kind: missing fields get their defaults, unknown ones are dropped.
+    Raises OwsError on an invalid value."""
+    if value is None:
+        value = {}
+    if not isinstance(value, dict):
+        raise OwsError(_('Невалидна стойност: {name}', name='style'))
+    style = {}
+    for name, spec in STYLE_FIELDS[kind].items():
+        kind_of, default = spec[0], spec[1]
+        given = value.get(name, default)
+        if kind_of == 'color':
+            ok = isinstance(given, str) and COLOR.fullmatch(given)
+            given = given.lower() if ok else given
+        elif kind_of == 'number':
+            ok = isinstance(given, (int, float)) and not isinstance(given, bool) and spec[2] <= given <= spec[3]
+        elif kind_of == 'choice':
+            ok = given in spec[2]
+        elif kind_of == 'text':
+            ok = isinstance(given, str) and len(given) <= spec[2]
+        else:
+            ok = isinstance(given, bool)
+        if not ok:
+            raise OwsError(_('Невалидна стойност: {name}', name='style.' + name))
+        style[name] = given
+    return style
+
+
 # --------------------------------------------------------------------------- maps and features
 
 def parse_bbox(value):

@@ -159,6 +159,7 @@ EN = {
     'Услугата няма слоеве.': 'The service has no layers.',
     'Услугата не върна изображение.': 'The service did not return an image.',
     'Услугата не върна геообекти.': 'The service did not return features.',
+    'Услугата не върна описание на атрибутите.': 'The service did not return a description of the attributes.',
 }
 
 CATALOGS = {'en': EN}

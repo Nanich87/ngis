@@ -90,7 +90,7 @@ def build_content_security_policy():
 
 CONTENT_SECURITY_POLICY = build_content_security_policy()
 
-SERVICE_FIELDS = 'id, kind, title, url, layer, version, crs, format, created_at'
+SERVICE_FIELDS = 'id, kind, title, url, layer, version, crs, format, style, created_at'
 
 PROJECT_NAME_RE = re.compile(r'[a-zA-Z0-9-]{3,20}')
 PROJECT_YEAR_RE = re.compile(r'(19|20)[0-9]{2}')
@@ -500,7 +500,7 @@ def get_project(req):
     result['layers'] = [dict(l) for l in req.conn.execute(
         'SELECT id, title, created_at, length(CAST(content AS BLOB)) AS size, ' + FEATURE_COUNT_SQL + ' AS feature_count '
         'FROM layers WHERE project_id = ? ORDER BY created_at, id', (project['id'],)).fetchall()]
-    result['services'] = [dict(s) for s in req.conn.execute(
+    result['services'] = [service_json(s) for s in req.conn.execute(
         'SELECT ' + SERVICE_FIELDS + ' FROM services WHERE project_id = ? ORDER BY created_at, id', (project['id'],)).fetchall()]
     return HTTPStatus.OK, result
 
@@ -613,6 +613,25 @@ def delete_layer(req):
 
 # --------------------------------------------------------------------------- WMS / WFS services
 
+def service_json(row):
+    """A service row for the API, with its style complete (defaults for fields added later)."""
+    result = dict(row)
+    try:
+        style = json.loads(result.get('style') or '{}')
+        result['style'] = ows.normalize_style(result['kind'], {k: v for k, v in style.items()
+                                                               if k in ows.STYLE_FIELDS[result['kind']]})
+    except (ValueError, AttributeError, ows.OwsError):
+        result['style'] = ows.normalize_style(result['kind'], {})
+    return result
+
+
+def service_style(req, kind):
+    try:
+        return ows.normalize_style(kind, req.body.get('style'))
+    except ows.OwsError as e:
+        raise ApiError(HTTPStatus.BAD_REQUEST, e.args[0], field='style')
+
+
 def service_kind(req):
     kind = req.field('kind')
     if kind not in ows.KINDS:
@@ -633,13 +652,25 @@ def service_capabilities(req):
     return HTTPStatus.OK, dict(result, kind=kind, url=url)
 
 
+@route('POST', '/api/services/attributes')
+def service_attributes(req):
+    """Attribute names of a WFS layer, to choose the label from."""
+    req.require_write()
+    try:
+        names = ows.attributes(req.field('url', max_length=MAX_URL), req.field('layer', max_length=MAX_TITLE),
+                               req.field('version', max_length=10))
+    except ows.OwsError as e:
+        raise ApiError(HTTPStatus.BAD_GATEWAY, e.args[0])
+    return HTTPStatus.OK, {'attributes': names}
+
+
 @route('GET', '/api/projects/:pid/services')
 def list_services(req):
     req.require_read()
     get_project_or_404(req, req.params['pid'])
     rows = req.conn.execute('SELECT ' + SERVICE_FIELDS + ' FROM services WHERE project_id = ? ORDER BY created_at, id',
                             (req.params['pid'],)).fetchall()
-    return HTTPStatus.OK, [dict(r) for r in rows]
+    return HTTPStatus.OK, [service_json(r) for r in rows]
 
 
 @route('POST', '/api/projects/:pid/services')
@@ -653,6 +684,7 @@ def add_service(req):
     crs = req.field('crs', max_length=20)
     if not title:
         raise ApiError(HTTPStatus.BAD_REQUEST, _('Липсва поле: {name}', name='title'))
+    style = service_style(req, kind)
     try:
         url = ows.check_url(req.field('url', max_length=MAX_URL))
         info = ows.capabilities(kind, url)
@@ -664,11 +696,12 @@ def add_service(req):
     if crs not in found['crs']:
         raise ApiError(HTTPStatus.BAD_REQUEST, _('Слоят не се предлага в координатна система {crs}.', crs=crs), field='crs')
     sid = db.new_id()
-    req.conn.execute('INSERT INTO services (id, project_id, kind, title, url, layer, version, crs, format) '
-                     'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-                     (sid, req.params['pid'], kind, title, url, layer, info['version'], crs, info['format']))
+    req.conn.execute('INSERT INTO services (id, project_id, kind, title, url, layer, version, crs, format, style) '
+                     'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                     (sid, req.params['pid'], kind, title, url, layer, info['version'], crs, info['format'],
+                      json.dumps(style)))
     row = req.conn.execute('SELECT ' + SERVICE_FIELDS + ' FROM services WHERE id = ?', (sid,)).fetchone()
-    return HTTPStatus.CREATED, dict(row)
+    return HTTPStatus.CREATED, service_json(row)
 
 
 def get_service_or_404(req):
@@ -677,6 +710,24 @@ def get_service_or_404(req):
     if row is None:
         raise ApiError(HTTPStatus.NOT_FOUND, _('Услугата не е намерена.'))
     return row
+
+
+@route('PATCH', '/api/projects/:pid/services/:sid')
+def update_service(req):
+    """Name and style; the address and the layer stay (add a new service to change them)."""
+    req.require_write()
+    service = get_service_or_404(req)
+    title = service['title']
+    if 'title' in req.body:
+        title = req.field('title', max_length=MAX_TITLE).strip()
+        if not title:
+            raise ApiError(HTTPStatus.BAD_REQUEST, _('Липсва поле: {name}', name='title'))
+    style = service_style(req, service['kind']) if 'style' in req.body else service_json(service)['style']
+    if 'title' not in req.body and 'style' not in req.body:
+        raise ApiError(HTTPStatus.BAD_REQUEST, _('Няма промени за записване.'))
+    req.conn.execute('UPDATE services SET title = ?, style = ? WHERE id = ?', (title, json.dumps(style), service['id']))
+    row = req.conn.execute('SELECT ' + SERVICE_FIELDS + ' FROM services WHERE id = ?', (service['id'],)).fetchone()
+    return HTTPStatus.OK, service_json(row)
 
 
 @route('DELETE', '/api/projects/:pid/services/:sid')

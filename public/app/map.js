@@ -540,6 +540,113 @@ let map = (function () {
         return layer;
     }
 
+    // ------------------------------------------------------------------ WMS / WFS styles
+
+    // The style settings of a service are checked on the server (server/ows.py, STYLE_FIELDS);
+    // colours are always #rrggbb, so they can go into SVG markup as they are.
+    const SERVICE_STYLE_DEFAULTS = {
+        strokeColor: '#ffcc00', strokeWidth: 1.5, strokeDash: 'solid', fillColor: '#ffcc00', fillOpacity: 0.15,
+        pointRadius: 5, label: '', labelColor: '#ffffff', labelSize: 12, labelBold: false, labelHalo: true,
+        labelHaloColor: '#000000', labelMinZoom: 16, declutter: true, opacity: 1
+    };
+
+    const DASH_PATTERNS = { solid: undefined, dash: [8, 6], dot: [1, 4] };
+
+    function rgba(hex, alpha) {
+        let n = parseInt(hex.slice(1), 16);
+
+        return 'rgba(' + (n >> 16) + ', ' + ((n >> 8) & 255) + ', ' + (n & 255) + ', ' + alpha + ')';
+    }
+
+    // Resolution of the map (Web Mercator) at a zoom level.
+    function resolutionAtZoom(zoom) {
+        return 2 * Math.PI * 6378137 / 256 / Math.pow(2, zoom);
+    }
+
+    function serviceStyleFunction(settings) {
+        let style = Object.assign({}, SERVICE_STYLE_DEFAULTS, settings);
+        let lineDash = DASH_PATTERNS[style.strokeDash];
+        let strokeStyle = style.strokeWidth > 0 ? stroke(style.strokeColor, style.strokeWidth, lineDash) : undefined;
+        let fillStyle = style.fillOpacity > 0 ? fill(rgba(style.fillColor, style.fillOpacity)) : undefined;
+        let image = new ol.style.Circle({
+            radius: style.pointRadius,
+            stroke: strokeStyle || stroke(style.strokeColor, 1),
+            fill: fillStyle
+        });
+        let base = new ol.style.Style({ stroke: strokeStyle, fill: fillStyle, image: image });
+
+        if (!style.label) {
+            return () => base;
+        }
+
+        let weight = style.labelBold ? 'bold' : 'normal';
+        let halo = style.labelHalo ? style.labelHaloColor : null;
+        let maxResolution = resolutionAtZoom(style.labelMinZoom) * 1.01;
+
+        // One style per kind of geometry, its text set for each feature as it is drawn.
+        function labelled(text) {
+            text.setOverflow(true);
+
+            return new ol.style.Style({ stroke: strokeStyle, fill: fillStyle, image: image, text: text });
+        }
+
+        let styles = {
+            point: labelled(label('', style.labelColor, halo, style.labelSize, weight, 0, -(style.pointRadius + style.labelSize / 2 + 3))),
+            line: labelled(label('', style.labelColor, halo, style.labelSize, weight)),
+            area: labelled(label('', style.labelColor, halo, style.labelSize, weight))
+        };
+        styles.line.getText().setPlacement('line');
+
+        return function (feature, resolution) {
+            let value = feature.get(style.label);
+
+            if (resolution > maxResolution || value === undefined || value === null || value === '' || typeof value === 'object') {
+                return base;
+            }
+
+            let type = feature.getGeometry() ? feature.getGeometry().getType() : '';
+            let labelStyle = /Point/.test(type) ? styles.point : /LineString/.test(type) ? styles.line : styles.area;
+
+            labelStyle.getText().setText(String(value));
+
+            return labelStyle;
+        };
+    }
+
+    // Legend swatch of a WFS layer for the geometry it has most of.
+    function serviceSwatch(settings, shape) {
+        let style = Object.assign({}, SERVICE_STYLE_DEFAULTS, settings);
+        let dash = { dash: '4 3', dot: '1 2' }[style.strokeDash];
+
+        return swatchSvg({
+            shape: shape, stroke: style.strokeColor, width: Math.min(style.strokeWidth, 3) || 0.5, dash: dash,
+            fill: rgba(style.fillColor, style.fillOpacity), radius: Math.min(style.pointRadius, 6)
+        });
+    }
+
+    // Larger sample for the style dialog: an area, a line and a point, with a label.
+    function servicePreviewSvg(settings, sampleText) {
+        let style = Object.assign({}, SERVICE_STYLE_DEFAULTS, settings);
+        let dash = { dash: ' stroke-dasharray="8 6"', dot: ' stroke-dasharray="1 4" stroke-linecap="round"' }[style.strokeDash] || '';
+        let strokeAttrs = ' stroke="' + style.strokeColor + '" stroke-width="' + style.strokeWidth + '"' + dash;
+        let fillColor = rgba(style.fillColor, style.fillOpacity);
+        let text = '';
+
+        if (style.label) {
+            let halo = style.labelHalo ? ' stroke="' + style.labelHaloColor + '" stroke-width="3" paint-order="stroke"' : '';
+
+            text = '<text x="60" y="50" text-anchor="middle" dominant-baseline="middle" font-family=\'' + FONT + '\' font-size="' + style.labelSize +
+                '" font-weight="' + (style.labelBold ? 'bold' : 'normal') + '" fill="' + style.labelColor + '"' + halo + '>' +
+                escapeHtml(sampleText) + '</text>';
+        }
+
+        return '<svg width="100%" height="100" viewBox="0 0 260 100" role="img" opacity="' + style.opacity + '">' +
+            '<polygon points="12,18 104,10 112,84 20,90"' + strokeAttrs + ' fill="' + fillColor + '"/>' + text +
+            '<polyline points="134,82 166,30 196,66 226,18" fill="none"' + strokeAttrs + '/>' +
+            '<circle cx="244" cy="74" r="' + style.pointRadius + '"' + strokeAttrs.replace(dash, '') + ' fill="' + fillColor + '"/>' +
+            '</svg>';
+    }
+
     // ------------------------------------------------------------------ WMS / WFS services
 
     // WFS 2.0 services name ETRS89 by URN in GML, with latitude first. ETRS89 and WGS84 differ by
@@ -578,6 +685,7 @@ let map = (function () {
         let layer = service.kind === 'wms' ? wmsLayer(service, options) : wfsLayer(service, options);
 
         layer.set('title', service.title);
+        layer.setOpacity(service.style && typeof service.style.opacity === 'number' ? service.style.opacity : 1);
         layer.on('change:visible', notifyChange);
 
         dataLayers[id] = layer;
@@ -666,7 +774,16 @@ let map = (function () {
             }
         });
 
-        return new ol.layer.Vector({ source: source, style: styleFunction });
+        let layer = new ol.layer.Vector({
+            source: source,
+            style: serviceStyleFunction(service.style),
+            declutter: Boolean(service.style && service.style.declutter)
+        });
+
+        // The legend shows the layer under its own name and style, not by geometry type.
+        layer.set('serviceStyle', service.style || {});
+
+        return layer;
     }
 
     function setLayerVisible(id, visible) {
@@ -721,8 +838,32 @@ let map = (function () {
     function legendFor(layers, resolution) {
         let counts = {};
 
+        let services = [];
+
         layers.forEach(function (layer) {
             if (!layer.getVisible() || !(layer instanceof ol.layer.Vector)) {
+                return;
+            }
+
+            if (layer.get('serviceStyle')) {
+                let features = layer.getSource().getFeatures();
+                let shapes = { point: 0, line: 0, polygon: 0 };
+
+                features.forEach(function (feature) {
+                    let type = feature.getGeometry() ? feature.getGeometry().getType() : '';
+                    shapes[/Point/.test(type) ? 'point' : /LineString/.test(type) ? 'line' : 'polygon']++;
+                });
+
+                let shape = Object.keys(shapes).reduce((a, b) => shapes[b] > shapes[a] ? b : a, 'polygon');
+
+                services.push({
+                    key: 'service:' + layer.get('title'),
+                    label: layer.get('title'),
+                    count: features.length,
+                    swatch: serviceSwatch(layer.get('serviceStyle'), shape),
+                    hidden: false
+                });
+
                 return;
             }
 
@@ -742,7 +883,7 @@ let map = (function () {
                 swatch: swatchSvg(def.swatch),
                 hidden: hiddenAt(def, resolution)
             };
-        });
+        }).concat(services);
     }
 
     function swatchSvg(s) {
@@ -837,10 +978,14 @@ let map = (function () {
     }
 
     function popupHtml(feature, layer) {
-        let def = STYLE_DEFS[featureKey(feature)];
+        let serviceStyle = layer.get('serviceStyle');
+        let def = serviceStyle ? null : STYLE_DEFS[featureKey(feature)];
         let props = feature.getProperties();
         let label = def ? i18n.t(def.label) : null;
-        let title = props.name || label || i18n.t('Обект');
+        // WFS features: the attribute chosen as their label (e.g. the parcel number) names them.
+        let labelValue = serviceStyle && serviceStyle.label ? props[serviceStyle.label] : undefined;
+        let title = (labelValue !== undefined && labelValue !== null && labelValue !== '' && typeof labelValue !== 'object' ? labelValue : null) ||
+            props.name || label || i18n.t('Обект');
         let rows = '';
 
         Object.keys(props).forEach(function (key) {
@@ -918,6 +1063,8 @@ let map = (function () {
         addLayer: addLayer,
         addServiceLayer: addServiceLayer,
         serviceCrs: serviceCrs,
+        servicePreviewSvg: servicePreviewSvg,
+        SERVICE_STYLE_DEFAULTS: SERVICE_STYLE_DEFAULTS,
         setLayerVisible: setLayerVisible,
         getFeatureCount: getFeatureCount,
         zoomToLayers: zoomToLayers,

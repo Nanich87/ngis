@@ -75,6 +75,16 @@ EXCEPTION = b'''<?xml version="1.0"?>
 
 GEOJSON = b'{"type":"FeatureCollection","features":[]}'
 
+DESCRIBE = b'''<?xml version="1.0" encoding="UTF-8"?>
+<schema xmlns="http://www.w3.org/2001/XMLSchema" xmlns:gml="http://www.opengis.net/gml/3.2">
+  <element name="parcels" type="ns:parcelsType" substitutionGroup="gml:AbstractFeature"/>
+  <complexType name="parcelsType"><complexContent><extension base="gml:AbstractFeatureType"><sequence>
+    <element name="geom" type="gml:MultiSurfacePropertyType"/>
+    <element name="number" type="string"/>
+    <element name="area" type="double"/>
+  </sequence></extension></complexContent></complexType>
+</schema>'''
+
 
 class FakeOws(BaseHTTPRequestHandler):
     """GetCapabilities, GetMap and GetFeature; records every query in `requests`."""
@@ -101,6 +111,8 @@ class FakeOws(BaseHTTPRequestHandler):
             if path == '/svg':
                 return self.reply(200, b'<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>', 'image/svg+xml')
             return self.reply(200, PNG, 'image/png')
+        if request == 'DescribeFeatureType':
+            return self.reply(200, DESCRIBE, 'text/xml')
         if request == 'GetFeature':
             return self.reply(200, GEOJSON, 'application/json')
         self.reply(400, b'bad request', 'text/plain')
@@ -213,6 +225,29 @@ class CapabilitiesTests(unittest.TestCase):
         for name, code in cases.items():
             with self.subTest(name=name):
                 self.assertEqual(ows.normalize_crs(name), code)
+
+
+class StyleTests(unittest.TestCase):
+
+    def test_defaults_are_filled_in(self):
+        style = ows.normalize_style('wfs', {'strokeColor': '#FF0000', 'label': 'number', 'unknown': 1})
+        self.assertEqual(style['strokeColor'], '#ff0000')
+        self.assertEqual(style['label'], 'number')
+        self.assertEqual(style['fillOpacity'], 0.15)
+        self.assertNotIn('unknown', style)
+        self.assertEqual(ows.normalize_style('wms', None), {'opacity': 1})
+        self.assertEqual(ows.normalize_style('wms', {'strokeColor': '#000000', 'opacity': 0.5}), {'opacity': 0.5})
+
+    def test_invalid_values(self):
+        for style in ({'strokeColor': 'red'}, {'strokeColor': '#ff000'}, {'strokeColor': '#ff0000;x'},
+                      {'strokeWidth': 11}, {'strokeWidth': -1}, {'strokeWidth': '2'}, {'strokeWidth': True},
+                      {'fillOpacity': 1.5}, {'strokeDash': 'zigzag'}, {'labelBold': 'yes'}, {'label': 'x' * 300},
+                      {'labelMinZoom': 23}, {'label': 5}):
+            with self.subTest(style=style):
+                with self.assertRaises(ows.OwsError):
+                    ows.normalize_style('wfs', style)
+        with self.assertRaises(ows.OwsError):
+            ows.normalize_style('wfs', ['not', 'a', 'dict'])
 
 
 class RequestTests(unittest.TestCase):
@@ -387,6 +422,52 @@ class ServiceApiTests(ServerTestCase):
                                                            'crs': 'EPSG:3857', 'title': 'x'})
         self.assertEqual(r.status, 404)
 
+    def test_style_is_stored_and_edited(self):
+        writer = self.client('writer@test.bg')
+        r = self.add(writer, kind='wfs', url=self.base + '/ows', layer='ns:parcels', crs='EPSG:3857', title='Parcels',
+                     style={'strokeColor': '#FF0000', 'label': 'number'})
+        self.assertEqual(r.status, 201, r.text)
+        sid = r.json['id']
+        self.addCleanup(writer.delete, '/api/projects/p-alpha/services/' + sid)
+        self.assertEqual((r.json['style']['strokeColor'], r.json['style']['label'], r.json['style']['labelSize']),
+                         ('#ff0000', 'number', 12))
+
+        path = '/api/projects/p-alpha/services/' + sid
+        r = writer.patch(path, {'style': dict(r.json['style'], fillColor='#00ff00', labelBold=True)})
+        self.assertEqual(r.status, 200, r.text)
+        self.assertEqual((r.json['style']['fillColor'], r.json['style']['labelBold'], r.json['title']), ('#00ff00', True, 'Parcels'))
+
+        r = writer.patch(path, {'title': ' Renamed '})
+        self.assertEqual((r.json['title'], r.json['style']['fillColor']), ('Renamed', '#00ff00'))
+        listed = self.client('reader@test.bg').get('/api/projects/p-alpha').json['services']
+        self.assertEqual([s['style']['fillColor'] for s in listed if s['id'] == sid], ['#00ff00'])
+
+        for body, status in (({'style': {'strokeColor': 'javascript:alert(1)'}}, 400), ({'title': ''}, 400), ({}, 400)):
+            with self.subTest(body=body):
+                self.assertEqual(writer.patch(path, body).status, status)
+        r = writer.patch(path, {'style': {'strokeWidth': 99}})
+        self.assertEqual(r.json['field'], 'style')
+        self.assertEqual(self.client('reader@test.bg').patch(path, {'title': 'x'}).status, 403)
+        self.assertEqual(writer.patch('/api/projects/p-beta/services/' + sid, {'title': 'x'}).status, 404)
+
+    def test_wms_style_keeps_only_opacity(self):
+        writer = self.client('writer@test.bg')
+        r = self.add(writer, style={'opacity': 0.4, 'strokeColor': '#000000'})
+        self.assertEqual(r.status, 201, r.text)
+        self.addCleanup(writer.delete, '/api/projects/p-alpha/services/' + r.json['id'])
+        self.assertEqual(r.json['style'], {'opacity': 0.4})
+
+    def test_attributes(self):
+        writer = self.client('writer@test.bg')
+        r = writer.post('/api/services/attributes', {'url': self.base + '/ows', 'layer': 'ns:parcels', 'version': '2.0.0'})
+        self.assertEqual(r.status, 200, r.text)
+        self.assertEqual(r.json, {'attributes': ['number', 'area']})
+        self.assertEqual(FakeOws.requests[-1]['TYPENAMES'], 'ns:parcels')
+        r = writer.post('/api/services/attributes', {'url': self.base + '/error', 'layer': 'x', 'version': '2.0.0'})
+        self.assertEqual(r.status, 502)
+        r = self.client('reader@test.bg').post('/api/services/attributes', {'url': self.base + '/ows', 'layer': 'x', 'version': '2.0.0'})
+        self.assertEqual(r.status, 403)
+
     def test_service_errors_are_bad_gateway(self):
         writer = self.client('writer@test.bg')
         r = self.add(writer, layer='parcels', crs='EPSG:4326')
@@ -420,6 +501,33 @@ class PrivateServiceTests(ServerTestCase):
             with self.subTest(url=url):
                 r = writer.post('/api/services/capabilities', {'kind': 'wms', 'url': url}, headers={'Accept-Language': 'en'})
                 self.assertEqual(r.json, {'error': message, 'field': 'url'})
+
+
+class MigrationTests(unittest.TestCase):
+
+    def test_style_column_is_added_to_an_existing_table(self):
+        import os
+        import sqlite3
+        import tempfile
+        import db
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, 'old.db')
+            conn = sqlite3.connect(path)
+            conn.executescript('''
+                CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT NOT NULL, year TEXT NOT NULL,
+                                       created_at TEXT NOT NULL DEFAULT (datetime('now')));
+                CREATE TABLE services (id TEXT PRIMARY KEY, project_id TEXT NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL,
+                                       url TEXT NOT NULL, layer TEXT NOT NULL, version TEXT NOT NULL, crs TEXT NOT NULL,
+                                       format TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT (datetime('now')));
+                INSERT INTO projects (id, name, year) VALUES ('p', 'P', '2024');
+                INSERT INTO services (id, project_id, kind, title, url, layer, version, crs)
+                VALUES ('s', 'p', 'wfs', 'S', 'https://example.com/', 'l', '2.0.0', 'EPSG:4326');''')
+            conn.commit()
+            conn.close()
+            conn = db.init_db(path)
+            self.assertEqual(conn.execute("SELECT style FROM services WHERE id = 's'").fetchone()[0], '{}')
+            conn.close()
+            db.init_db(path).close()  # a second start changes nothing
 
 
 if __name__ == '__main__':

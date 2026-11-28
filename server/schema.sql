@@ -47,6 +47,7 @@ CREATE TABLE IF NOT EXISTS services (
     version    TEXT NOT NULL,                     -- from the capabilities
     crs        TEXT NOT NULL,                     -- EPSG:nnnn or CRS:84 the layer is requested in
     format     TEXT NOT NULL DEFAULT '',          -- WMS image format; WFS GeoJSON format, '' = GML
+    style      TEXT NOT NULL DEFAULT '{}',        -- JSON, see ows.STYLE_FIELDS
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
