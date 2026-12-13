@@ -494,7 +494,9 @@ python3 -m unittest discover -s tests -v
 
 ## Лиценз
 
-Code by Nanko Geshkov. Copyright 2017 Nanko Geshkov [https://gnnmobile.eu](https://gnnmobile.eu)
+[MIT](LICENSE). Copyright © 2017–2026 Nanko Geshkov, [gnnmobile.eu](https://gnnmobile.eu)
+
+Библиотеките в `public/libs` (Bootstrap, Bootswatch, jQuery, Handlebars, Moment.js, OpenLayers, proj4js, Roboto, toastr) са на техните автори и са под собствените си лицензи.
 
 ## Въпроси, коментари или предложения?
 
